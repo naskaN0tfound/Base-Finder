@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "basefinder-addon",
+  "version": "1.0.0",
+  "name": "Base Finder",
+  "description": "Meteor Client addon that scans loaded chunks and flags likely player bases.",
+  "authors": ["Naska"],
+  "license": "CC0-1.0",
+  "environment": "client",
+  "entrypoints": {
+    "meteor": ["com.naska.basefinder.BaseFinderAddon"]
+  },
+  "depends": {
+    "java": ">=21",
+    "minecraft": "1.21.11",
+    "meteor-client": "*"
+  }
+}

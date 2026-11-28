@@ -1,0 +1,246 @@
+package main
+
+import (
+	"bufio"
+	_ "embed"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+// Meteor Client 1.21.11 build 86 (GPL-3.0), bundled so no download is needed.
+//
+//go:embed meteor-client-1.21.11-86.jar
+var meteorJar []byte
+
+const meteorName = "meteor-client-1.21.11-86.jar"
+
+var reader = bufio.NewReader(os.Stdin)
+
+func ask(q string) bool {
+	fmt.Print(q + " (y/n): ")
+	s, _ := reader.ReadString('\n')
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(s)), "y")
+}
+
+func finish(code int) {
+	fmt.Print("\nPress Enter to close...")
+	reader.ReadString('\n')
+	os.Exit(code)
+}
+
+func findJar(dirs []string) string {
+	for _, d := range dirs {
+		matches, _ := filepath.Glob(filepath.Join(d, "basefinder-addon-*.jar"))
+		sort.Strings(matches)
+		for i := len(matches) - 1; i >= 0; i-- {
+			n := strings.ToLower(matches[i])
+			if strings.Contains(n, "sources") || strings.Contains(n, "-dev") {
+				continue
+			}
+			return matches[i]
+		}
+	}
+	return ""
+}
+
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	_, err = io.Copy(out, in)
+	return err
+}
+
+func modsDir() string {
+	for i, a := range os.Args {
+		if a == "--mods" && i+1 < len(os.Args) {
+			return os.Args[i+1]
+		}
+	}
+	base := os.Getenv("APPDATA")
+	if base == "" {
+		home, _ := os.UserHomeDir()
+		base = home
+	}
+	return filepath.Join(base, ".minecraft", "mods")
+}
+
+func hasJar(dir, contains string) bool {
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		n := strings.ToLower(e.Name())
+		if strings.HasSuffix(n, ".jar") && strings.Contains(n, contains) {
+			return true
+		}
+	}
+	return false
+}
+
+// installMeteor replaces any existing Meteor Client jar with the bundled one.
+func installMeteor(mods string) error {
+	old, _ := filepath.Glob(filepath.Join(mods, "meteor-client*.jar"))
+	for _, o := range old {
+		if filepath.Base(o) == meteorName {
+			continue
+		}
+		if err := os.Remove(o); err == nil {
+			fmt.Println("Removed old Meteor:", filepath.Base(o))
+		}
+	}
+	return os.WriteFile(filepath.Join(mods, meteorName), meteorJar, 0o644)
+}
+
+// installFabricAPI downloads the latest Fabric API for 1.21.11 from Modrinth.
+func installFabricAPI(mods string) error {
+	client := &http.Client{Timeout: 5 * time.Minute}
+	q := url.Values{}
+	q.Set("game_versions", `["1.21.11"]`)
+	q.Set("loaders", `["fabric"]`)
+	req, _ := http.NewRequest("GET", "https://api.modrinth.com/v2/project/fabric-api/version?"+q.Encode(), nil)
+	req.Header.Set("User-Agent", "basefinder-installer/1.0")
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("Modrinth returned %s", resp.Status)
+	}
+	var versions []struct {
+		Files []struct {
+			URL      string `json:"url"`
+			Filename string `json:"filename"`
+			Primary  bool   `json:"primary"`
+		} `json:"files"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&versions); err != nil {
+		return err
+	}
+	if len(versions) == 0 || len(versions[0].Files) == 0 {
+		return fmt.Errorf("no Fabric API build found for 1.21.11")
+	}
+	file := versions[0].Files[0]
+	for _, f := range versions[0].Files {
+		if f.Primary {
+			file = f
+		}
+	}
+	req2, _ := http.NewRequest("GET", file.URL, nil)
+	req2.Header.Set("User-Agent", "basefinder-installer/1.0")
+	r2, err := client.Do(req2)
+	if err != nil {
+		return err
+	}
+	defer r2.Body.Close()
+	if r2.StatusCode != 200 {
+		return fmt.Errorf("download returned %s", r2.Status)
+	}
+	out, err := os.Create(filepath.Join(mods, filepath.Base(file.Filename)))
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	_, err = io.Copy(out, r2.Body)
+	return err
+}
+
+func main() {
+	fmt.Println("=== Base Finder installer (Meteor addon, Minecraft 1.21.11) ===")
+
+	exe, _ := os.Executable()
+	exeDir := filepath.Dir(exe)
+	cwd, _ := os.Getwd()
+	search := []string{exeDir, filepath.Join(exeDir, "output"), filepath.Join(exeDir, "build", "libs"), cwd}
+
+	jar := findJar(search)
+	if jar == "" {
+		fmt.Println("\nCould not find basefinder-addon-*.jar next to this installer.")
+		setup := filepath.Join(exeDir, "setup.bat")
+		if _, err := os.Stat(setup); err == nil && ask("setup.bat is here. Build the addon now (downloads Java/Gradle if needed)?") {
+			cmd := exec.Command("cmd", "/c", setup)
+			cmd.Dir = exeDir
+			cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+			_ = cmd.Run()
+			jar = findJar(search)
+		}
+		if jar == "" {
+			fmt.Println("No addon jar found. Run setup.bat first (it builds the jar into the 'output' folder), then run this again.")
+			finish(1)
+		}
+	}
+	fmt.Println("\nAddon jar:", jar)
+
+	mods := modsDir()
+	if _, err := os.Stat(filepath.Dir(mods)); err != nil {
+		fmt.Println("Minecraft folder not found at", filepath.Dir(mods))
+		fmt.Println("Run this from a terminal with:  installer.exe --mods \"C:\\path\\to\\your\\mods\"")
+		finish(1)
+	}
+	if err := os.MkdirAll(mods, 0o755); err != nil {
+		fmt.Println("Could not create mods folder:", err)
+		finish(1)
+	}
+
+	// Remove older copies of this addon so two versions never load together.
+	old, _ := filepath.Glob(filepath.Join(mods, "basefinder-addon-*.jar"))
+	for _, o := range old {
+		if err := os.Remove(o); err == nil {
+			fmt.Println("Removed old version:", filepath.Base(o))
+		}
+	}
+
+	dst := filepath.Join(mods, filepath.Base(jar))
+	if err := copyFile(jar, dst); err != nil {
+		fmt.Println("Copy failed:", err)
+		fmt.Println("Close Minecraft if it is running and try again.")
+		finish(1)
+	}
+	fmt.Println("Installed to:", dst)
+
+	// Meteor Client (bundled in this exe)
+	if err := installMeteor(mods); err != nil {
+		fmt.Println("Could not install Meteor Client:", err)
+		finish(1)
+	}
+	fmt.Println("Installed Meteor Client:", meteorName)
+
+	// Fabric API (downloaded)
+	if hasJar(mods, "fabric-api") {
+		fmt.Println("Fabric API already present.")
+	} else {
+		fmt.Println("Downloading Fabric API...")
+		if err := installFabricAPI(mods); err != nil {
+			fmt.Println("WARNING: could not download Fabric API:", err)
+			fmt.Println("Get it manually from https://modrinth.com/mod/fabric-api (version for 1.21.11).")
+		} else {
+			fmt.Println("Installed Fabric API.")
+		}
+	}
+
+	// Fabric Loader is installed by the Fabric installer, not a mod jar.
+	if _, err := os.Stat(filepath.Join(filepath.Dir(mods), "versions")); err == nil {
+		matches, _ := filepath.Glob(filepath.Join(filepath.Dir(mods), "versions", "fabric-loader-*-1.21.11"))
+		if len(matches) == 0 {
+			fmt.Println("\nWARNING: no Fabric Loader profile for 1.21.11 found. Run setup.bat (it installs Fabric) or get the installer at https://fabricmc.net/use/installer/")
+		}
+	}
+
+	fmt.Println("\nDone. Launch Minecraft with the Fabric 1.21.11 profile, press Right Shift, open the Base Finder tab.")
+	finish(0)
+}
