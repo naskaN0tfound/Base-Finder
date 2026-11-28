@@ -2,17 +2,8 @@
 
 Adds a **Base Finder** category with one module that scans the chunks your client has loaded and flags likely player bases.
 
-## Easy setup (Windows 11)
-Double-click **`setup.bat`**. It will:
-1. Download a portable Java 21 if you don't have one (kept in `.tools`, nothing is installed system-wide).
-2. Download Gradle, Minecraft and Meteor's libraries automatically and build the addon.
-3. Ask if you want it to install Fabric 1.21.11, Fabric API, Meteor Client and the addon into `.minecraft\mods`.
-
-The first run takes 5-15 minutes. If the build fails, send me `build-log.txt` from this folder.
-The finished jar is always copied to the `output` folder.
-
 ## Installer exe
-`Install-BaseFinder.exe` installs everything into `.minecraft\mods` in one go:
+`Base-Finder-Injecter.exe` installs everything into `.minecraft\mods` in one go:
 - the Base Finder addon jar (replacing older versions),
 - Meteor Client 1.21.11 build 86 (bundled inside the exe; replaces any other Meteor jar),
 - Fabric API for 1.21.11 (downloaded from Modrinth if missing).
